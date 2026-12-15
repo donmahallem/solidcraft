@@ -389,10 +389,8 @@ impl WireConstraintKind {
             WireConstraintKind::Parallel { a, b } | WireConstraintKind::Perpendicular { a, b } | WireConstraintKind::Collinear { a, b } => {
                 ends(a).into_iter().chain(ends(b)).collect()
             }
-            WireConstraintKind::Equal { a, b, arcs } => {
-                let n = if *arcs { 3 } else { 2 };
-                (0..n).map(|index| WirePoint { wire: a.clone(), index }).chain((0..n).map(|index| WirePoint { wire: b.clone(), index })).collect()
-            }
+            WireConstraintKind::Equal { a, b, arcs: false } => ends(a).into_iter().chain(ends(b)).collect(),
+            WireConstraintKind::Equal { arcs: true, .. } => Vec::new(),
             WireConstraintKind::Tangent { line, arc, .. } => {
                 ends(line).into_iter().chain((0..3).map(|index| WirePoint { wire: arc.clone(), index })).collect()
             }
@@ -1066,6 +1064,12 @@ impl Sketch {
             || matches!(self.curve_operand(&Ids::of(self), id), Some(points) if points.len() == 2) && !self.is_drawn_arc(id)
     }
 
+    /// Whether `id` can stand for a circle or arc in a 3D constraint: a drawn 3D arc, an included
+    /// circular model or sketch curve, or a 2D circle or arc of the sketch.
+    pub fn is_round_operand(&self, id: &str) -> bool {
+        self.is_drawn_arc(id) || self.is_planar_round(id) || matches!(self.curve_operand(&Ids::of(self), id), Some(points) if points.len() == 3)
+    }
+
     /// Whether `id` names a curve a 3D point can be held on ([`WireConstraintKind::PointOnCurve`]).
     pub fn is_curve_operand(&self, id: &str) -> bool {
         self.is_planar_line(id) || self.is_planar_round(id) || self.curve_operand(&Ids::of(self), id).is_some()
@@ -1159,6 +1163,10 @@ impl Sketch {
         }
         let mut ops: Vec<Op> = k.points().iter().map(|p| self.operand(ids, p)).collect::<Option<_>>()?;
         match k {
+            WireConstraintKind::Equal { a, b, arcs: true } => {
+                ops.extend(self.curve_operand(ids, a)?);
+                ops.extend(self.curve_operand(ids, b)?);
+            }
             WireConstraintKind::PointOnCurve { curve, .. } => {
                 ops.extend(self.curve_operand(ids, curve)?);
             }
@@ -1435,13 +1443,19 @@ impl Sketch {
         None
     }
 
-    /// An Equal between two drawn 3D lines or two drawn 3D arcs.
+    /// An Equal between two lines (at least one drawn 3D) or two arcs/circles (at least one drawn
+    /// 3D arc).
     pub fn equal_kind(&self, a: &str, b: &str) -> Option<WireConstraintKind> {
-        if self.is_drawn_line(a) && self.is_drawn_line(b) {
+        if a == b {
+            return None;
+        }
+        if (self.is_drawn_line(a) || self.is_drawn_line(b)) && self.is_line_operand(a) && self.is_line_operand(b) {
             return Some(WireConstraintKind::Equal { a: a.to_string(), b: b.to_string(), arcs: false });
         }
-        let arc = |id: &str| self.drawn_wire(id).is_some_and(|w| w.arc.is_some());
-        (arc(a) && arc(b)).then(|| WireConstraintKind::Equal { a: a.to_string(), b: b.to_string(), arcs: true })
+        if (self.is_drawn_arc(a) || self.is_drawn_arc(b)) && self.is_round_operand(a) && self.is_round_operand(b) {
+            return Some(WireConstraintKind::Equal { a: a.to_string(), b: b.to_string(), arcs: true });
+        }
+        None
     }
 
     /// What a 3D dimension measures now.
@@ -2162,6 +2176,18 @@ impl Sketch {
             })
             .collect::<Option<_>>()?;
         match k {
+            WireConstraintKind::Equal { a, b, arcs: true } => {
+                for id in [a, b] {
+                    match self.curve_operand(ids, id)? {
+                        ops if ids.drawn(id).is_some() => {
+                            for index in 0..ops.len() {
+                                refs.push(Ref::Slot(slot(&WirePoint { wire: id.clone(), index })?));
+                            }
+                        }
+                        ops => refs.extend(ops.iter().map(|o| Ref::At(o.at()))),
+                    }
+                }
+            }
             WireConstraintKind::PointOnCurve { curve, .. } => match self.curve_operand(ids, curve)? {
                 // A drawn curve's own fit points move with it.
                 ops if ids.drawn(curve).is_some() => {
@@ -2247,6 +2273,10 @@ fn validate_in(sk: &Sketch, ids: &Ids, k: &WireConstraintKind, driven: bool) -> 
     let moving = k.points().iter().any(|p| drawn(&p.wire).is_some())
         || matches!(
             k,
+            WireConstraintKind::Equal { a, b, arcs: true } if drawn(a).is_some() || drawn(b).is_some()
+        )
+        || matches!(
+            k,
             WireConstraintKind::PointOnCurve { curve, .. }
                 | WireConstraintKind::TangentCurve { curve, .. }
                 | WireConstraintKind::TangentToPlane { curve, .. }
@@ -2302,9 +2332,22 @@ fn validate_in(sk: &Sketch, ids: &Ids, k: &WireConstraintKind, driven: bool) -> 
             return bad("this needs two different drawn 3D lines".into());
         }
         WireConstraintKind::Equal { a, b, arcs } => {
-            let arc = |id: &str| drawn(id).is_some_and(|w| w.arc.is_some());
-            if a == b || !if *arcs { arc(a) && arc(b) } else { line(a) && line(b) } {
-                return bad("Equal needs two different drawn 3D lines, or two different drawn 3D arcs".into());
+            let round = |id: &str| {
+                drawn(id).is_some_and(|w| w.arc.is_some())
+                    || (drawn(id).is_none()
+                        && (matches!(sk.curve_operand(ids, id), Some(points) if points.len() == 3)
+                            || ids.curves.get(id).is_some_and(|i| {
+                                matches!(
+                                    sk.curves.get(*i).map(|c| &c.kind),
+                                    Some(crate::model::CurveKind::Circle { .. } | crate::model::CurveKind::Arc { .. })
+                                )
+                            })))
+            };
+            if a == b || !if *arcs { round(a) && round(b) } else { line(a) && line(b) } {
+                return bad(
+                    "Equal needs two different lines (at least one a drawn 3D line), or two different arcs/circles (at least one a drawn 3D arc)"
+                        .into(),
+                );
             }
         }
         WireConstraintKind::Tangent { line: l, arc, line_end, arc_end }
@@ -2762,7 +2805,7 @@ fn collect_fillets<'a>(sk: &'a Sketch, cons: &[(&str, &'a WireConstraintKind, Ve
     let mut eq_adj: HashMap<&'a str, Vec<&'a str>> = HashMap::new();
     let mut tangents: HashMap<&'a str, (Option<(&'a str, usize)>, Option<(&'a str, usize)>)> = HashMap::new();
 
-    for (_, k, _) in cons {
+    for (_, k, refs) in cons {
         match k {
             WireConstraintKind::Radius { arc, value } => {
                 if !radii.contains_key(arc.as_str()) {
@@ -2771,6 +2814,14 @@ fn collect_fillets<'a>(sk: &'a Sketch, cons: &[(&str, &'a WireConstraintKind, Ve
                 radii.insert(arc.as_str(), *value);
             }
             WireConstraintKind::Equal { a, b, arcs: true } => {
+                for (id, offset) in [(a.as_str(), 0), (b.as_str(), 3)] {
+                    if let Some([Ref::At(p0), Ref::At(p1), Ref::At(p2)]) = refs.get(offset..offset + 3)
+                        && !radii.contains_key(id)
+                    {
+                        seeds.push(id);
+                        radii.insert(id, circumradius(dual::of::<f64>(*p0), dual::of(*p1), dual::of(*p2)));
+                    }
+                }
                 eq_adj.entry(a.as_str()).or_default().push(b.as_str());
                 eq_adj.entry(b.as_str()).or_default().push(a.as_str());
             }

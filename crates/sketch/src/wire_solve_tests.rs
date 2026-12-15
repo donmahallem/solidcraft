@@ -1671,3 +1671,67 @@ fn fillet_allows_corner_when_line_has_unpinned_infinite_tangent() {
     sk.add_wire_constraint(k).unwrap();
     sk.fillet_drawn_lines(&a, &b, 1.0).unwrap();
 }
+
+#[test]
+fn equal_3d_matches_2d_and_included_lines_and_circles() {
+    use cad_values::Vec2;
+    use solidcraft_kernel::api::record::brep::{Curve, Frame};
+
+    let mut sk = Sketch::new();
+    sk.frame = crate::model::SketchFrame(Some(cad_values::Plane::XY));
+
+    // 2D line (length 15), 2D circle (radius 7), and 2D arc (radius 9).
+    let l2 = sk.add_line(Vec2::new(0.0, 0.0), Vec2::new(15.0, 0.0), None, None, None).unwrap();
+    let l2 = sk.curves[l2].id.clone();
+    let c2 = sk.add_circle(Vec2::new(30.0, 0.0), 7.0, None, None).unwrap();
+    let c2 = sk.curves[c2].id.clone();
+    let a2 = sk.add_arc(Vec2::new(0.0, 30.0), Vec2::new(9.0, 30.0), Vec2::new(0.0, 39.0), [None, None, None], None).unwrap();
+    let a2 = sk.curves[a2].id.clone();
+
+    // Included straight line (length 12) and included circular edge (radius 6).
+    let inc_line = included(&mut sk, &[v(0.0, 0.0, 5.0), v(12.0, 0.0, 5.0)], Some(Curve::Line { start: [0.0, 0.0, 5.0], end: [12.0, 0.0, 5.0] }));
+
+    let pts: Vec<Vec3> = (0..=8)
+        .map(|i| {
+            let t = i as f64 * std::f64::consts::TAU / 8.0;
+            v(6.0 * t.det_cos(), 6.0 * t.det_sin(), 10.0)
+        })
+        .collect();
+    let circle = Curve::Circle { frame: Frame { origin: [0.0, 0.0, 10.0], x_axis: [1.0, 0.0, 0.0], y_axis: [0.0, 1.0, 0.0] }, radius: 6.0 };
+    let inc_circle = included(&mut sk, &pts, Some(circle));
+
+    // Drawn 3D lines equal to 2D line (both operand orders) and included 3D line.
+    let w_l2 = line(&mut sk, v(0.0, 5.0, 2.0), v(6.0, 5.0, 2.0));
+    let w_inc = line(&mut sk, v(0.0, 10.0, 2.0), v(4.0, 14.0, 5.0));
+    let k_l2 = sk.equal_kind(&l2, &w_l2).unwrap();
+    assert!(matches!(&k_l2, WireConstraintKind::Equal { arcs: false, .. }));
+    sk.add_wire_constraint(k_l2).unwrap();
+    sk.add_wire_constraint(sk.equal_kind(&w_inc, &inc_line).unwrap()).unwrap();
+
+    // Drawn 3D arcs equal to 2D circle, 2D arc (both orders), and included circular wire.
+    let a_c2 = sk.add_drawn_arc_in(&[v(26.0, 5.0, 3.0), v(30.0, 5.0, 7.0), v(34.0, 5.0, 3.0)], WireSpace::Component).unwrap();
+    let a_a2 = sk.add_drawn_arc_in(&[v(0.0, 25.0, 3.0), v(5.0, 25.0, 8.0), v(10.0, 25.0, 3.0)], WireSpace::Component).unwrap();
+    let a_inc = sk.add_drawn_arc_in(&[v(0.0, 0.0, 12.0), v(3.0, 0.0, 15.0), v(6.0, 0.0, 12.0)], WireSpace::Component).unwrap();
+    for (x, y) in [(c2.as_str(), a_c2.as_str()), (a_a2.as_str(), a2.as_str()), (a_inc.as_str(), inc_circle.as_str())] {
+        let k = sk.equal_kind(x, y).unwrap();
+        assert!(matches!(&k, WireConstraintKind::Equal { arcs: true, .. }), "{k:?}");
+        sk.add_wire_constraint(k).unwrap();
+    }
+
+    // Invalid pairs are rejected: fixed-to-fixed, line-to-circle, arc-to-line.
+    assert!(sk.equal_kind(&l2, &inc_line).is_none());
+    assert!(sk.equal_kind(&c2, &inc_circle).is_none());
+    assert!(sk.equal_kind(&w_l2, &c2).is_none());
+    assert!(sk.equal_kind(&a_c2, &l2).is_none());
+    assert!(sk.add_wire_constraint(WireConstraintKind::Equal { a: c2.clone(), b: inc_circle, arcs: true }).is_err());
+
+    let rep = sk.solve_wires(None);
+    assert!(rep.ok, "{rep:?}");
+    let len = |id: &str| at(&sk, &format!("{id}.end")).dist(at(&sk, &format!("{id}.start")));
+    let radius = |id: &str| sk.wires.iter().find(|w| w.id == id).unwrap().arc.as_ref().unwrap().radius;
+    assert!((len(&w_l2) - 15.0).abs() < 1e-6, "{}", len(&w_l2));
+    assert!((len(&w_inc) - 12.0).abs() < 1e-6, "{}", len(&w_inc));
+    assert!((radius(&a_c2) - 7.0).abs() < 1e-6, "{}", radius(&a_c2));
+    assert!((radius(&a_a2) - 9.0).abs() < 1e-6, "{}", radius(&a_a2));
+    assert!((radius(&a_inc) - 6.0).abs() < 1e-6, "{}", radius(&a_inc));
+}

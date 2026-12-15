@@ -1181,22 +1181,24 @@ fn is_line_curve(sketch: Option<&solidcraft_engine::sketch::Sketch>, id: &str) -
 }
 
 /// Whether the constraint `cmd` takes a drawn 3D line as an operand: the wire solver relates one
-/// to another line (`relation_3d`) for Parallel, Perpendicular, Collinear and Tangent, and holds a
-/// 3D point on one (`coincident_3d`) for Coincident (#30208).
+/// to another line (`relation_3d`) for Parallel, Perpendicular, Collinear, Equal and Tangent, and
+/// holds a 3D point on one (`coincident_3d`) for Coincident (#30208).
 pub(crate) fn takes_drawn_3d_line(cmd: &str) -> bool {
     matches!(
         cmd,
         "sketch.constraint.parallel"
             | "sketch.constraint.perpendicular"
             | "sketch.constraint.collinear"
+            | "sketch.constraint.equal"
             | "sketch.constraint.tangent"
             | "sketch.constraint.coincident"
     )
 }
 
 /// Whether `cmd` takes a 3D curve `id` of `sketch`: a drawn or included 3D line for the
-/// line-taking constraints (#29799), an included 3D curve for Coincident, or a drawn/included
-/// 3D curve (line, arc, control-point spline, circle) for Tangent (#25294).
+/// line-taking constraints (#29799), a drawn 3D arc or included circular 3D curve for Equal (#32687),
+/// an included 3D curve for Coincident, or a drawn/included 3D curve (line, arc, control-point
+/// spline, circle) for Tangent (#25294).
 pub(crate) fn takes_drawn_3d_curve(cmd: &str, sketch: Option<&solidcraft_engine::sketch::Sketch>, id: &str) -> bool {
     let Some(sk) = sketch else { return false };
     if sk.wire_index(id).is_none() {
@@ -1207,6 +1209,7 @@ pub(crate) fn takes_drawn_3d_curve(cmd: &str, sketch: Option<&solidcraft_engine:
     }
     match cmd {
         "sketch.constraint.coincident" => sk.is_curve_operand(id),
+        "sketch.constraint.equal" => sk.is_round_operand(id),
         "sketch.constraint.tangent" => sk.is_drawn_arc(id) || sk.is_drawn_control_spline(id) || sk.is_curve_operand(id),
         _ => false,
     }

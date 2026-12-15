@@ -1348,6 +1348,7 @@ fn included_3d_wire_from_another_sketch_works_in_constraint_tools() {
 
     for (cmd, kept) in [
         ("sketch.constraint.concentric", false),
+        ("sketch.constraint.equal", true),
         ("sketch.constraint.tangent", true),
         ("sketch.constraint.coincident", true),
         ("sketch.constraint.parallel", true),
@@ -1366,7 +1367,25 @@ fn included_3d_wire_from_another_sketch_works_in_constraint_tools() {
 
     let ext = json!({"sketch": s1, "curve": l1});
     assert_eq!(crate::tools::held_include(&h.app, s2, &ext, "sketch.constraint.perpendicular"), Some((inc.clone(), true)));
-    assert_eq!(crate::tools::held_include(&h.app, s2, &ext, "sketch.constraint.equal"), None);
+    assert_eq!(crate::tools::held_include(&h.app, s2, &ext, "sketch.constraint.equal"), Some((inc.clone(), true)));
+    assert_eq!(crate::tools::held_include(&h.app, s2, &ext, "sketch.constraint.concentric"), None);
+
+    // Drawn 3D arc is retained for Equal and dropped for line-only Parallel.
+    let arc3d = h.app.run("sketch.arc3d", json!({"start":[0, 2, 2], "through":[3, 2, 5], "end":[6, 2, 2]})).unwrap()["curves"][0]
+        .as_str()
+        .unwrap()
+        .to_string();
+    h.frames(2);
+    for (cmd, kept) in [("sketch.constraint.equal", true), ("sketch.constraint.parallel", false)] {
+        h.app.start(cmd);
+        h.frames(2);
+        let Some(tool) = h.app.tool.as_mut() else { panic!("{cmd} did not start: {:?}", h.app.status) };
+        tool.picks.push(arc3d.clone());
+        h.frames(3);
+        let Some(tool) = h.app.tool.as_ref() else { panic!("{cmd} ended: {:?}", h.app.status) };
+        assert_eq!(tool.picks.contains(&arc3d), kept, "{cmd}: picks {:?}", tool.picks);
+        h.step(&json!({"key":"Escape"})).unwrap();
+    }
 
     // Included foreign points must not reuse their Include wire in Coincident (#30282 Project path).
     let ext_pt = json!({"sketch": s1, "point": format!("{l1}.end")});

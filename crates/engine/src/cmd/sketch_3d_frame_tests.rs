@@ -3267,3 +3267,65 @@ fn cross_sketch_3d_constraints_use_included_and_external_curves() {
         "lost Include link should not be reused"
     );
 }
+
+#[test]
+fn equal_3d_to_2d_curves_model_edges_and_external_sketch_curves() {
+    let mut s = Session::default();
+    run(&mut s, "parameters.add", json!({"name": "d", "expression": "20 mm"}));
+    run(&mut s, "parameters.add", json!({"name": "len", "expression": "18 mm"}));
+    run(&mut s, "solid.cylinder", json!({"diameter": "d", "height": 10, "body_name": "Cyl"}));
+    run(&mut s, "solid.box", json!({"corner": [30, 0, 0], "length": "len", "width": 10, "height": 5, "body_name": "Box"}));
+
+    let s1 = run(&mut s, "sketch.create", json!({"plane": "XZ"}))["sketch"].as_u64().unwrap();
+    let ext_line = run(&mut s, "sketch.line", json!({"points": [[0, 20], [14, 20]]}))["curves"][0].as_str().unwrap().to_string();
+    let ext_circle = run(&mut s, "sketch.circle.center", json!({"center": [60, 20], "radius": 9}))["curves"][0].as_str().unwrap().to_string();
+    run(&mut s, "sketch.finish", json!({}));
+
+    let s2 = sketch_3d_on_xy(&mut s);
+    let l2 = run(&mut s, "sketch.line", json!({"points": [[0, -10], [12, -10]]}))["curves"][0].as_str().unwrap().to_string();
+    let c2 = run(&mut s, "sketch.circle.center", json!({"center": [0, -30], "radius": 7}))["curves"][0].as_str().unwrap().to_string();
+
+    let w_l2 = run(&mut s, "sketch.line3d", json!({"points": [[0, 0, 2], [6, 0, 2]]}))["curves"][0].as_str().unwrap().to_string();
+    run(&mut s, "sketch.constraint.equal", json!({"a": w_l2, "b": l2}));
+
+    let w_edge = run(&mut s, "sketch.line3d", json!({"points": [[0, 5, 2], [5, 8, 5]]}))["curves"][0].as_str().unwrap().to_string();
+    run(&mut s, "sketch.constraint.equal", json!({"a": w_edge, "b": {"body": "Box", "edge": [35, 0, 5]}}));
+
+    let w_ext = run(&mut s, "sketch.line3d", json!({"points": [[0, 10, 2], [4, 13, 6]]}))["curves"][0].as_str().unwrap().to_string();
+    run(&mut s, "sketch.constraint.equal", json!({"a": w_ext, "b": {"sketch": s1, "curve": ext_line}}));
+
+    let a_c2 = run(&mut s, "sketch.arc3d", json!({"start": [0, -15, 2], "through": [3, -15, 5], "end": [6, -15, 2]}))["curves"][0]
+        .as_str()
+        .unwrap()
+        .to_string();
+    run(&mut s, "sketch.constraint.equal", json!({"a": a_c2, "b": c2}));
+
+    let a_edge = run(&mut s, "sketch.arc3d", json!({"start": [10, 10, 2], "through": [15, 10, 7], "end": [20, 10, 2]}))["curves"][0]
+        .as_str()
+        .unwrap()
+        .to_string();
+    run(&mut s, "sketch.constraint.equal", json!({"a": a_edge, "b": {"body": "Cyl", "edge": [10, 0, 10]}}));
+
+    let a_ext = run(&mut s, "sketch.arc3d", json!({"start": [30, 15, 2], "through": [34, 15, 6], "end": [38, 15, 2]}))["curves"][0]
+        .as_str()
+        .unwrap()
+        .to_string();
+    run(&mut s, "sketch.constraint.equal", json!({"a": a_ext, "b": {"sketch": s1, "curve": ext_circle}}));
+
+    let arc_radius = |s: &Session, id: &str| {
+        s.world_state().unwrap().sketch(s2).unwrap().sketch.wires.iter().find(|w| w.id == id).unwrap().arc.as_ref().unwrap().radius
+    };
+    assert!((solved_fit(&s, s2, &w_l2, 1).dist(solved_fit(&s, s2, &w_l2, 0)) - 12.0).abs() < 1e-6);
+    assert!((solved_fit(&s, s2, &w_edge, 1).dist(solved_fit(&s, s2, &w_edge, 0)) - 18.0).abs() < 1e-6);
+    assert!((solved_fit(&s, s2, &w_ext, 1).dist(solved_fit(&s, s2, &w_ext, 0)) - 14.0).abs() < 1e-6);
+    assert!((arc_radius(&s, &a_c2) - 7.0).abs() < 1e-6);
+    assert!((arc_radius(&s, &a_edge) - 10.0).abs() < 1e-6);
+    assert!((arc_radius(&s, &a_ext) - 9.0).abs() < 1e-6);
+
+    run(&mut s, "sketch.finish", json!({}));
+    let mut reopened = Session::new(solidcraft_doc::format::read(&s.doc.to_json()).unwrap());
+    run(&mut reopened, "parameters.change", json!({"name": "d", "expression": "30 mm"}));
+    run(&mut reopened, "parameters.change", json!({"name": "len", "expression": "26 mm"}));
+    assert!((solved_fit(&reopened, s2, &w_edge, 1).dist(solved_fit(&reopened, s2, &w_edge, 0)) - 26.0).abs() < 1e-6);
+    assert!((arc_radius(&reopened, &a_edge) - 15.0).abs() < 1e-6);
+}

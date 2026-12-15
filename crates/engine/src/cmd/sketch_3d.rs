@@ -1068,10 +1068,16 @@ pub(super) fn relation_3d(s: &mut Session, p: &Value, cmd: &str) -> Result<Optio
         _ => None,
     };
     // A model edge or another sketch's curve picked with the drawn curve (`{edge: [x,y,z], body?}`
-    // or `{sketch, curve}`) is included first (#27810, #29799), at its true 3D position, as 3D
-    // Coincident takes it. Equal takes drawn curves only.
-    let takes_fixed_edge =
-        matches!(cmd, "sketch.constraint.parallel" | "sketch.constraint.perpendicular" | "sketch.constraint.collinear" | "sketch.constraint.tangent");
+    // or `{sketch, curve}`) is included first (#27810, #29799, #32687), at its true 3D position, as
+    // 3D Coincident takes it.
+    let takes_fixed_edge = matches!(
+        cmd,
+        "sketch.constraint.parallel"
+            | "sketch.constraint.perpendicular"
+            | "sketch.constraint.collinear"
+            | "sketch.constraint.equal"
+            | "sketch.constraint.tangent"
+    );
     let included;
     let p = if plane.is_none()
         && takes_fixed_edge
@@ -1158,7 +1164,9 @@ pub(super) fn relation_3d(s: &mut Session, p: &Value, cmd: &str) -> Result<Optio
         ("sketch.constraint.parallel", None) if sk.is_line_operand(&a) && sk.is_line_operand(&b) => WireConstraintKind::Parallel { a, b },
         ("sketch.constraint.perpendicular", None) if sk.is_line_operand(&a) && sk.is_line_operand(&b) => WireConstraintKind::Perpendicular { a, b },
         ("sketch.constraint.collinear", None) if sk.is_line_operand(&a) && sk.is_line_operand(&b) => WireConstraintKind::Collinear { a, b },
-        ("sketch.constraint.equal", None) => sk.equal_kind(&a, &b).ok_or_else(|| bad(cmd, "Equal takes two drawn 3D lines or two drawn 3D arcs"))?,
+        ("sketch.constraint.equal", None) => {
+            sk.equal_kind(&a, &b).ok_or_else(|| bad(cmd, "Equal takes two lines (at least one a drawn 3D line) or two arcs/circles (at least one a drawn 3D arc)"))?
+        }
         ("sketch.constraint.tangent", None) => sk.tangent_relation(&a, &b).ok_or_else(|| {
             bad(
                 cmd,
